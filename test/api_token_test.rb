@@ -2,6 +2,7 @@ require 'test_helper'
 
 class ApiTokenTest < Minitest::Test
   def setup
+    ::ApiToken.clear_key_cache!
     SecureApi.configure do |config|
       config.secure_api_pass_phrase = 'test pass phrase'
       config.secure_api_salt = '012345678901'
@@ -109,5 +110,101 @@ class ApiTokenTest < Minitest::Test
 
     token = ::ApiToken.create
     assert ::ApiToken.valid?(token)
+  end
+
+  def test_legacy_mode_validates_legacy_tokens_without_deriving_the_current_key
+    configure_legacy(true)
+    ::ApiToken.clear_key_cache!
+    legacy_token = ::ApiToken.create
+
+    OpenSSL::PKCS5.stub(:pbkdf2_hmac, ->(*) { raise 'current key must not be derived' }) do
+      assert ::ApiToken.valid?(legacy_token)
+    end
+  end
+
+  def test_legacy_mode_still_accepts_current_tokens
+    configure_legacy(false)
+    current_token = ::ApiToken.create
+
+    configure_legacy(true)
+    assert ::ApiToken.valid?(current_token)
+  end
+
+  def test_malformed_decryption_falls_back_to_the_other_format_in_legacy_mode
+    configure_legacy(false)
+    current_token = ::ApiToken.create
+
+    configure_legacy(true)
+    ::ApiToken.stub(:decrypt_legacy, 'garbage that passed CBC padding') do
+      assert ::ApiToken.valid?(current_token)
+    end
+  end
+
+  def test_malformed_decryption_falls_back_to_the_other_format_in_current_mode
+    configure_legacy(true)
+    legacy_token = ::ApiToken.create
+
+    configure_legacy(false)
+    ::ApiToken.stub(:decrypt_current, 'garbage that passed CBC padding') do
+      assert ::ApiToken.valid?(legacy_token)
+    end
+  end
+
+  def test_malformed_decryption_in_both_formats_is_invalid
+    ::ApiToken.stub(:decrypt_current, 'garbage') do
+      ::ApiToken.stub(:decrypt_legacy, 'garbage') do
+        refute ::ApiToken.valid?(@token)
+      end
+    end
+  end
+
+  def test_current_key_is_derived_only_once
+    configure_legacy(false)
+    ::ApiToken.clear_key_cache!
+
+    assert_equal 1, count_calls(:pbkdf2_hmac) {
+      5.times { assert ::ApiToken.valid?(::ApiToken.create) }
+    }
+  end
+
+  def test_legacy_key_is_derived_only_once
+    configure_legacy(true)
+    ::ApiToken.clear_key_cache!
+
+    assert_equal 1, count_calls(:pbkdf2_hmac_sha1) {
+      5.times { assert ::ApiToken.valid?(::ApiToken.create) }
+    }
+  end
+
+  def test_config_change_invalidates_cached_key
+    configure_legacy(false)
+    token = ::ApiToken.create
+
+    SecureApi.configure { |config| config.secure_api_pass_phrase = 'another pass phrase' }
+    refute ::ApiToken.valid?(token)
+  end
+
+  private
+
+  def configure_legacy(enabled)
+    SecureApi.configure do |config|
+      config.secure_api_pass_phrase = 'test pass phrase'
+      config.secure_api_salt = '0123456789014444'
+      config.secure_api_cipher_name = 'AES-256-GCM'
+      config.secure_api_key_iterations = 200_000
+      config.secure_api_key_length = 32
+      config.secure_api_enable_legacy_encryption = enabled
+    end
+  end
+
+  def count_calls(method_name, &block)
+    calls = 0
+    original = OpenSSL::PKCS5.method(method_name)
+    counting = lambda do |*args|
+      calls += 1
+      original.call(*args)
+    end
+    OpenSSL::PKCS5.stub(method_name, counting, &block)
+    calls
   end
 end

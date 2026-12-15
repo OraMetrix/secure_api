@@ -18,4 +18,10 @@ module ApiToken
     clear_token = decrypted_token(token)
     clear_token && within_time_tolerance(clear_token)
   end
+
+  # Drops all cached derived keys, e.g. after rotating the pass phrase or salt.
+  # @return [void]
+  def self.clear_key_cache!
+    clear_derived_keys
+  end
 end

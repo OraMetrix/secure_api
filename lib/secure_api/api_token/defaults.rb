@@ -3,7 +3,29 @@ require 'openssl'
 module ApiToken
   # Helper to access the configuration.
   module Defaults
+    KEY_CACHE = {} # rubocop:disable Style/MutableConstant -- intentionally mutable, guarded by KEY_CACHE_MUTEX
+    KEY_CACHE_MUTEX = Mutex.new
+    private_constant :KEY_CACHE, :KEY_CACHE_MUTEX
+
     private
+
+    # Drops all cached derived keys.
+    # @return [void]
+    def clear_derived_keys
+      KEY_CACHE_MUTEX.synchronize { KEY_CACHE.clear }
+      nil
+    end
+
+    # Returns a cached derived key, deriving it once per unique set of inputs.
+    # The cache key contains all derivation inputs, so config changes invalidate it.
+    # @param cache_key [Array] All inputs of the key derivation
+    # @yieldreturn [String] Freshly derived key
+    # @return [String]
+    def derived_key(cache_key)
+      KEY_CACHE_MUTEX.synchronize do
+        KEY_CACHE[cache_key] ||= yield.freeze
+      end
+    end
 
     def pass_phrase
       SecureApi.configuration.secure_api_pass_phrase
@@ -15,10 +37,12 @@ module ApiToken
       SecureApi.configuration.secure_api_salt
     end
 
-    # Generates a key
+    # Derives (once per config) the key used by the current encryption.
     # @return [String]
     def key
-      OpenSSL::PKCS5.pbkdf2_hmac(pass_phrase, salt, key_iterations, key_length, 'sha512')
+      derived_key([:sha512, pass_phrase, salt, key_iterations, key_length]) do
+        OpenSSL::PKCS5.pbkdf2_hmac(pass_phrase, salt, key_iterations, key_length, 'sha512')
+      end
     end
 
     # 60 * 10 => ten minutes slop between server times
@@ -80,10 +104,12 @@ module ApiToken
       SecureApi.configuration.secure_api_legacy_key_iterations
     end
 
-    # Legacy key derivation used by pre-GCM tokens.
+    # Derives (once per config) the legacy key used by pre-GCM tokens.
     # @return [String]
     def legacy_key
-      OpenSSL::PKCS5.pbkdf2_hmac_sha1(pass_phrase, salt, legacy_key_iterations, key_length)
+      derived_key([:sha1, pass_phrase, salt, legacy_key_iterations, key_length]) do
+        OpenSSL::PKCS5.pbkdf2_hmac_sha1(pass_phrase, salt, legacy_key_iterations, key_length)
+      end
     end
   end
 end
