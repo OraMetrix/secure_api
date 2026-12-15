@@ -15,17 +15,26 @@ module ApiToken
       nil
     end
 
-    # Decrypts a token with current format first and legacy format as fallback.
+    # Decrypts a token, trying the format matching the legacy flag first
+    # and the other format as fallback.
     # @param url_token [String, nil] URL-safe Base64 encoded token value
     # @return [String, nil] Decrypted token payload or nil when decryption fails
     def decrypted_token(url_token)
       hex_string = decode_url_token(url_token)
       return nil unless hex_string
 
-      decrypted = decrypt_current(hex_string)
-      return decrypted if decrypted
+      if legacy_encryption_enabled?
+        well_formed_token(decrypt_legacy(hex_string)) || well_formed_token(decrypt_current(hex_string))
+      else
+        well_formed_token(decrypt_current(hex_string)) || well_formed_token(decrypt_legacy(hex_string))
+      end
+    end
 
-      decrypt_legacy(hex_string)
+    # Guards against a wrong-format decryption that accidentally yields valid padding.
+    # @param clear_token [String, nil] Decrypted payload
+    # @return [String, nil] The token when it has the expected format, otherwise nil
+    def well_formed_token(clear_token)
+      clear_token if clear_token&.match?(/\A#{Regexp.escape(prefix)}[0-9]+#{Regexp.escape(suffix)}\z/)
     end
 
     # Decrypts a payload using the current format where IV is prepended.
@@ -53,9 +62,9 @@ module ApiToken
         ciphertext = remaining_data
       end
 
-      plain = decrypter.update ciphertext
-      plain << decrypter.final
-      plain
+      clear_token = decrypter.update ciphertext
+      clear_token << decrypter.final
+      clear_token
     rescue OpenSSL::Cipher::CipherError
       nil
     end
@@ -71,9 +80,9 @@ module ApiToken
       decrypter.key = legacy_key
       decrypter.iv = salt
 
-      plain = decrypter.update hex_string
-      plain << decrypter.final
-      plain
+      clear_token = decrypter.update hex_string
+      clear_token << decrypter.final
+      clear_token
     rescue OpenSSL::Cipher::CipherError, ArgumentError
       nil
     end

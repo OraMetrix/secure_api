@@ -98,7 +98,10 @@ end
 
 Notes:
 
-- Token validation attempts the current format first, then falls back to legacy format automatically.
+- Token validation tries the format matching `secure_api_enable_legacy_encryption` first (legacy when `true`, current when `false`), then falls back to the other format automatically.
+- Derived keys (current and legacy) are computed once per process and configuration and then cached, so the PBKDF2 iterations are not paid on every request. Call `ApiToken.clear_key_cache!` to drop the cache explicitly.
+- To derive both keys at boot instead of on the first request, call `ApiToken.warm_key_cache!` after `SecureApi.configure` (e.g. in the same Rails initializer). With Puma `preload_app!`, workers inherit the warmed cache.
+- After rotating the pass phrase or salt, call `ApiToken.clear_key_cache!` (or restart the process). New keys are used automatically, but the previous pass phrase and derived key otherwise stay in process memory.
 - Disabling `secure_api_enable_legacy_encryption` affects token creation only; existing legacy tokens can still be validated.
 - Prefer leaving legacy mode disabled after migration so newly issued tokens use AES-256-GCM.
 
