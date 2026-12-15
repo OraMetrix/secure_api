@@ -176,6 +176,21 @@ class ApiTokenTest < Minitest::Test
     }
   end
 
+  def test_warm_key_cache_derives_both_keys_up_front
+    configure_legacy(false)
+    ::ApiToken.clear_key_cache!
+
+    # pbkdf2_hmac_sha1 delegates to pbkdf2_hmac, so both keys are counted here.
+    assert_equal 2, count_calls(:pbkdf2_hmac) { ::ApiToken.warm_key_cache! }
+
+    OpenSSL::PKCS5.stub(:pbkdf2_hmac, ->(*) { raise 'key must come from the cache' }) do
+      assert ::ApiToken.valid?(::ApiToken.create)
+
+      configure_legacy(true)
+      assert ::ApiToken.valid?(::ApiToken.create)
+    end
+  end
+
   def test_config_change_invalidates_cached_key
     configure_legacy(false)
     token = ::ApiToken.create
